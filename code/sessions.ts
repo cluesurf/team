@@ -16,9 +16,19 @@ export type Session = {
 export type SessionQuery = {
   limit: number
   cwd?: string
+  // every word must appear in the title or folder, ignoring case
+  words?: string[]
 }
 
 const HEAD_BYTES = 256 * 1024
+// how many of the newest files a word search reads before it gives up
+const SEARCH_DEPTH = 2000
+
+export function matches(session: Pick<Session, 'title' | 'cwd'>, words: string[] | undefined): boolean {
+  if (!words?.length) return true
+  const text = `${session.title} ${session.cwd ?? ''}`.toLowerCase()
+  return words.every(word => text.includes(word.toLowerCase()))
+}
 
 function head(file: string): string[] {
   const fd = openSync(file, 'r')
@@ -89,27 +99,36 @@ export function claudeSessions(query: SessionQuery): Session[] {
     }
   }
   files.sort((a, b) => b.time - a.time)
-  return files.slice(0, query.limit).map(({ file, time }) => {
-    let cwd: string | undefined
-    let title: string | undefined
-    let summary: string | undefined
-    let prompt: string | undefined
-    for (const line of head(file)) {
-      const entry = parse(line)
-      if (!entry) continue
-      if (!cwd && typeof entry.cwd === 'string') cwd = entry.cwd
-      if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') title = entry.customTitle
-      if (entry.type === 'summary' && !summary && typeof entry.summary === 'string') summary = entry.summary
-      if (!prompt && entry.type === 'user' && !entry.isMeta) prompt = promptText(entry.message?.content)
-    }
-    return {
-      provider: 'claude',
-      id: path.basename(file, '.jsonl'),
-      time: new Date(time),
-      cwd,
-      title: clean(title ?? summary ?? prompt),
-    }
-  })
+  const depth = query.words?.length ? SEARCH_DEPTH : query.limit
+  const found: Session[] = []
+  for (const { file, time } of files.slice(0, depth)) {
+    if (found.length >= query.limit) break
+    const session = readClaudeSession(file, time)
+    if (matches(session, query.words)) found.push(session)
+  }
+  return found
+}
+
+function readClaudeSession(file: string, time: number): Session {
+  let cwd: string | undefined
+  let title: string | undefined
+  let summary: string | undefined
+  let prompt: string | undefined
+  for (const line of head(file)) {
+    const entry = parse(line)
+    if (!entry) continue
+    if (!cwd && typeof entry.cwd === 'string') cwd = entry.cwd
+    if (entry.type === 'custom-title' && typeof entry.customTitle === 'string') title = entry.customTitle
+    if (entry.type === 'summary' && !summary && typeof entry.summary === 'string') summary = entry.summary
+    if (!prompt && entry.type === 'user' && !entry.isMeta) prompt = promptText(entry.message?.content)
+  }
+  return {
+    provider: 'claude',
+    id: path.basename(file, '.jsonl'),
+    time: new Date(time),
+    cwd,
+    title: clean(title ?? summary ?? prompt),
+  }
 }
 
 export function agySessions(query: SessionQuery): Session[] {
@@ -118,8 +137,16 @@ export function agySessions(query: SessionQuery): Session[] {
   let db: DatabaseSync | undefined
   try {
     db = new DatabaseSync(file, { readOnly: true })
-    const where = query.cwd ? 'and workspace_uris like ?' : ''
-    const params = query.cwd ? [`%"file://${query.cwd}"%`] : []
+    let where = ''
+    const params: string[] = []
+    if (query.cwd) {
+      where += ' and workspace_uris like ?'
+      params.push(`%"file://${query.cwd}"%`)
+    }
+    for (const word of query.words ?? []) {
+      where += ' and (title like ? or preview like ? or workspace_uris like ?)'
+      params.push(`%${word}%`, `%${word}%`, `%${word}%`)
+    }
     const rows = db
       .prepare(
         `select conversation_id, title, preview, last_modified_time, workspace_uris
@@ -180,7 +207,8 @@ export function codexSessions(query: SessionQuery): Session[] {
     }
     if (query.cwd && cwd !== query.cwd) continue
     if (!id) continue
-    sessions.push({ provider: 'codex', id, time: new Date(time), cwd, title: clean(prompt) })
+    const session: Session = { provider: 'codex', id, time: new Date(time), cwd, title: clean(prompt) }
+    if (matches(session, query.words)) sessions.push(session)
   }
   return sessions
 }

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -20,6 +22,8 @@ import { agy, agyTokenEmail, agyTokenEnv, compareVersions } from '../code/agy.ts
 import { claude, claudeKeychainService } from '../code/claude.ts'
 import { quote, resumeCommand, shellPlan } from '../code/cli.ts'
 import { codex } from '../code/codex.ts'
+import { foldClaude } from '../code/fold.ts'
+import { mergeJsonl } from '../code/merge.ts'
 import { checkAccountName, TeamError } from '../code/home.ts'
 import { PRIVATE, shadowTree } from '../code/link.ts'
 import { compareNames, listAccounts } from '../code/provider.ts'
@@ -76,7 +80,7 @@ describe('shadowTree', () => {
     assert.equal(exists(path.join(shadow, 'deep', 'secret')), false)
     assert.equal(first.made.length, 2)
     const second = shadowTree(real, shadow, spec, { apply: true })
-    assert.deepEqual(second, { made: [], missing: [], folded: [], conflicts: [] })
+    assert.deepEqual(second, { made: [], missing: [], folded: [], local: [], conflicts: [] })
   })
 
   test('a dry run changes nothing and reports what is missing', () => {
@@ -277,6 +281,92 @@ describe('codex', () => {
   })
 })
 
+describe('fold', () => {
+  const line = (text: string, at: number) => JSON.stringify({ display: text, timestamp: at })
+
+  test('merging logs keeps every line once, in time order', () => {
+    const target = path.join(home, 'shared.jsonl')
+    const source = path.join(home, 'mine.jsonl')
+    touch(target, [line('b', 2), line('d', 4)].join('\n') + '\n')
+    touch(source, [line('a', 1), line('b', 2), line('c', 3)].join('\n') + '\n')
+    assert.equal(mergeJsonl(target, source), 2)
+    assert.equal(readFileSync(target, 'utf8'), [line('a', 1), line('b', 2), line('c', 3), line('d', 4)].join('\n') + '\n')
+    assert.equal(mergeJsonl(target, source), 0)
+  })
+
+  test("brings every account's own history into the shared store, losing nothing", () => {
+    const shared = path.join(home, '.claude-shared')
+    touch(path.join(shared, 'projects', 'p', 'old.jsonl'), line('same', 1))
+    touch(path.join(shared, 'history.jsonl'), line('shared prompt', 5) + '\n')
+    const a = path.join(home, '.claude-a')
+    mkdirSync(a)
+    touch(path.join(a, 'projects.pre-shared', 'p', 'old.jsonl'), line('same', 1))
+    touch(path.join(a, 'projects.pre-shared', 'p', 'lost.jsonl'), line('lost session', 2))
+    touch(path.join(a, 'projects.pre-shared', 'p', 'memory', 'removed-note.md'), 'stale')
+    touch(path.join(a, 'file-history', 'session-1', 'abc@v1'), 'checkpoint')
+    touch(path.join(a, 'plans', 'happy-fox.md'), 'mine')
+    touch(path.join(shared, 'plans', 'happy-fox.md'), 'someone else, longer')
+    touch(path.join(a, 'history.jsonl'), line('my prompt', 3) + '\n')
+    symlinkSync(path.join(shared, 'projects'), path.join(a, 'projects'))
+    adopt()
+
+    const dry = foldClaude(false)
+    assert.equal(exists(path.join(shared, 'projects', 'p', 'lost.jsonl')), false)
+    assert.equal(isLink(path.join(a, 'file-history')), false)
+    const pre = dry.find(step => step.source.endsWith('projects.pre-shared'))!
+    assert.equal(pre.added, 1)
+    assert.equal(pre.same, 1)
+    assert.equal(pre.relink, false)
+
+    const steps = foldClaude(true)
+    assert.equal(readFileSync(path.join(shared, 'projects', 'p', 'lost.jsonl'), 'utf8'), line('lost session', 2))
+    assert.equal(exists(path.join(shared, 'projects', 'p', 'memory', 'removed-note.md')), false)
+    assert.equal(readFileSync(path.join(shared, 'file-history', 'session-1', 'abc@v1'), 'utf8'), 'checkpoint')
+    assert.equal(readlinkSync(path.join(a, 'file-history')), path.join(shared, 'file-history'))
+    assert.equal(isLink(path.join(a, 'history.jsonl')), true)
+    assert.match(readFileSync(path.join(shared, 'history.jsonl'), 'utf8'), /my prompt[\s\S]*shared prompt/)
+    assert.equal(readFileSync(path.join(shared, 'plans', 'happy-fox.md'), 'utf8'), 'someone else, longer')
+    assert.equal(steps.find(step => step.source.endsWith('/plans'))!.conflicts.length, 1)
+    // the originals are set aside, never removed
+    assert.equal(exists(path.join(a, 'projects.pre-shared', 'p', 'lost.jsonl')), true)
+    const names = readdirSync(a)
+    assert.equal(names.some(name => name.startsWith('file-history.pre-team-')), true)
+    assert.equal(names.some(name => name.startsWith('plans.pre-team-')), true)
+    assert.equal(names.some(name => name.startsWith('history.jsonl.pre-team-')), true)
+
+    const again = foldClaude(true)
+    assert.equal(again.reduce((sum, step) => sum + step.added, 0), 0)
+  })
+
+  test('a rewritten shared log merges back on the next start', () => {
+    touch(path.join(home, '.claude-shared', 'history.jsonl'), line('one', 1) + '\n')
+    mkdirSync(path.join(home, '.claude-a'))
+    adopt()
+    claude.prepare('a', [], { apply: true })
+    const history = path.join(home, '.claude-a', 'history.jsonl')
+    assert.equal(isLink(history), true)
+    // Claude Code rewrites the file by rename: the link becomes a file
+    const replaced = path.join(home, '.claude-a', 'history.new')
+    touch(replaced, [line('one', 1), line('two', 2)].join('\n') + '\n')
+    renameSync(replaced, history)
+    const { report } = claude.prepare('a', [], { apply: true })
+    assert.equal(report.folded.length, 1)
+    assert.equal(isLink(history), true)
+    assert.equal(readFileSync(path.join(home, '.claude-shared', 'history.jsonl'), 'utf8'), [line('one', 1), line('two', 2)].join('\n') + '\n')
+  })
+
+  test("a person's own CLAUDE.md is never moved over the shared one", () => {
+    touch(path.join(home, '.claude-shared', 'CLAUDE.md'), 'shared rules')
+    utimesSync(path.join(home, '.claude-shared', 'CLAUDE.md'), new Date(1000), new Date(1000))
+    touch(path.join(home, '.claude-a', 'CLAUDE.md'), 'my own rules')
+    adopt()
+    const { report } = claude.prepare('a', [], { apply: true })
+    assert.equal(readFileSync(path.join(home, '.claude-shared', 'CLAUDE.md'), 'utf8'), 'shared rules')
+    assert.equal(readFileSync(path.join(home, '.claude-a', 'CLAUDE.md'), 'utf8'), 'my own rules')
+    assert.match(report.conflicts[0]!, /not shared/)
+  })
+})
+
 describe('sessions', () => {
   test('reads Claude, agy and Codex histories', () => {
     const cwd = '/work/repo'
@@ -317,7 +407,11 @@ describe('sessions', () => {
     )
     const fromCodex = codexSessions({ limit: 5, cwd })
     assert.equal(fromCodex[0]?.title, 'add a test')
-    assert.equal(resumeCommand(fromCodex[0]!, '2'), 'team codex 2 resume 22222222-2222-4222-8222-222222222222')
+    assert.equal(resumeCommand(fromCodex[0]!, '2'), 'team load codex 2 resume 22222222-2222-4222-8222-222222222222')
+    assert.equal(claudeSessions({ limit: 5, words: ['PARSER'] }).length, 1)
+    assert.equal(claudeSessions({ limit: 5, words: ['parser', 'nowhere'] }).length, 0)
+    assert.equal(agySessions({ limit: 5, words: ['build'] }).length, 1)
+    assert.equal(codexSessions({ limit: 5, words: ['test'] }).length, 1)
   })
 })
 
@@ -331,11 +425,13 @@ describe('cli', () => {
     mkdirSync(path.join(home, '.claude'))
     const team = path.join(import.meta.dirname, '..', 'call', 'team')
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: '/elsewhere' }
-    const listing = execFileSync('sh', [team, 'claude'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-    assert.equal(listing, '')
-    assert.equal(exists(marker), false)
-    execFileSync('sh', [team, 'claude', 'a', '--resume', 'x y'], { env, stdio: 'ignore' })
-    execFileSync('sh', [team, 'claude', 'default', '-p', 'hi'], { env, stdio: 'ignore' })
+    for (const words of [['load', 'claude'], ['load', 'claude', 'nobody'], ['claude', 'a'], ['list']]) {
+      const result = spawnSync('sh', [team, ...words], { env, encoding: 'utf8' })
+      if (words[0] === 'load') assert.equal(result.stdout, '')
+      assert.equal(exists(marker), false)
+    }
+    execFileSync('sh', [team, 'load', 'claude', 'a', '--resume', 'x y'], { env, stdio: 'ignore' })
+    execFileSync('sh', [team, 'load', 'claude', 'default', '-p', 'hi'], { env, stdio: 'ignore' })
     const runs = execFileSync('cat', [marker], { encoding: 'utf8' })
     assert.equal(runs, `${path.join(home, '.claude-a')}|--resume x y\n|-p hi\n`)
   })

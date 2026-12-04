@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { accountPath, exists, providerRoot, real, realHome, TeamError } from './home.ts'
+import { accountPath, exists, isLink, providerRoot, real, realHome, TeamError } from './home.ts'
 import { emptyReport, ensureLink } from './link.ts'
 import { copySeed, listAccounts, type Provider, readJson, samePath } from './provider.ts'
 
@@ -11,6 +11,14 @@ import { copySeed, listAccounts, type Provider, readJson, samePath } from './pro
 // one shared directory, so every account sees and resumes the same
 // sessions and reads the same global instructions.
 export const CLAUDE_SHARED = ['projects', 'CLAUDE.md']
+
+// What a resumed session also needs from its first account: the prompt
+// history (up arrow and search), the file checkpoints /rewind restores,
+// todos, plans and pasted content. A new account links these at once. An
+// account that already has its own keeps them until `team fold` merges
+// them into the shared store, except history.jsonl, which merges line by
+// line on the next start.
+export const CLAUDE_FOLDED = ['history.jsonl', 'file-history', 'todos', 'plans', 'paste-cache']
 
 export function claudeSharedDir(): string {
   return path.join(providerRoot('claude'), 'shared')
@@ -34,6 +42,13 @@ function configDirOf(account: string): string {
   const dir = real(accountPath('claude', account))
   if (!dir) throw new TeamError(`claude account "${account}" points nowhere: ${accountPath('claude', account)}`)
   return dir
+}
+
+// Makes a shared store before the first account links it.
+export function ensureStore(file: string, name: string): void {
+  if (exists(file)) return
+  if (name.endsWith('.jsonl')) writeFileSync(file, '', { mode: 0o600, flag: 'a' })
+  else mkdirSync(file, { recursive: true, mode: 0o700 })
 }
 
 function keychainHas(service: string): boolean {
@@ -65,6 +80,17 @@ export const claude: Provider = {
       for (const name of CLAUDE_SHARED) {
         const from = path.join(shared, name)
         if (exists(from)) ensureLink(from, path.join(dir, name), options.apply, report)
+      }
+      for (const name of CLAUDE_FOLDED) {
+        const from = path.join(shared, name)
+        const to = path.join(dir, name)
+        const local = exists(to) && !isLink(to)
+        if (local && name !== 'history.jsonl') {
+          report.local.push(to)
+          continue
+        }
+        if (options.apply) ensureStore(from, name)
+        ensureLink(from, to, options.apply, report)
       }
     }
     // The default account is Claude Code with no CLAUDE_CONFIG_DIR at all,

@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, statSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { TeamError } from './home.ts'
+import { asideName, mergeJsonl } from './merge.ts'
 
 // A shadow tree mirrors a real directory with symlinks, except for the
 // names its spec marks: PRIVATE names are never linked (each account
@@ -13,11 +14,13 @@ export type LinkReport = {
   made: string[]
   missing: string[]
   folded: string[]
+  // stores an account still keeps to itself until `team fold` merges them
+  local: string[]
   conflicts: string[]
 }
 
 export function emptyReport(): LinkReport {
-  return { made: [], missing: [], folded: [], conflicts: [] }
+  return { made: [], missing: [], folded: [], local: [], conflicts: [] }
 }
 
 const SKIP = new Set(['.DS_Store'])
@@ -87,7 +90,7 @@ export function shadowTree(
       shadowTree(from, to, rule, { ...options, report })
       continue
     }
-    ensureLink(from, to, options.apply, report)
+    ensureLink(from, to, options.apply, report, true)
   }
   return report
 }
@@ -108,7 +111,7 @@ function escape(text: string): string {
   return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
 }
 
-export function ensureLink(from: string, to: string, apply: boolean, report: LinkReport): void {
+export function ensureLink(from: string, to: string, apply: boolean, report: LinkReport, foldBack = false): void {
   const found = kind(to)
   if (found === 'none') {
     if (apply) {
@@ -126,21 +129,35 @@ export function ensureLink(from: string, to: string, apply: boolean, report: Lin
     return
   }
   // Agents save many files by writing a temporary file and renaming it
-  // over the old one, which replaces the symlink with a private copy. A
-  // copy newer than the shared file is the latest save: move it back
-  // into the shared place and link it again. An older copy is left for a
-  // person to look at.
-  if (found === 'file' && kind(from) === 'file' && newer(to, from)) {
-    if (!apply) {
-      report.folded.push(to)
-      return
+  // over the old one, which replaces the symlink with a private copy.
+  //
+  // A .jsonl log is merged back line by line, so no line from either side
+  // is lost, and the private copy is set aside beside it.
+  //
+  // Any other file goes back only inside trees team built itself
+  // (foldBack), where every shared name started as a link: a copy newer
+  // than the shared file is the latest save. An older copy, or a file a
+  // person made, is left alone and reported.
+  const shared = kind(from)
+  const isLog = to.endsWith('.jsonl')
+  if (found === 'file' && (shared === 'file' || (isLog && shared === 'none'))) {
+    if (isLog || (foldBack && newer(to, from))) {
+      if (!apply) {
+        report.folded.push(to)
+        return
+      }
+      try {
+        if (isLog) {
+          mergeJsonl(from, to)
+          renameSync(to, asideName(to, 'folded'))
+        } else {
+          renameSync(to, from)
+        }
+        symlinkSync(from, to)
+        report.folded.push(to)
+        return
+      } catch {}
     }
-    try {
-      renameSync(to, from)
-      symlinkSync(from, to)
-      report.folded.push(to)
-      return
-    } catch {}
   }
   report.conflicts.push(`${to} is a real ${found === 'dir' ? 'directory' : 'file'}, so it is not shared`)
 }
