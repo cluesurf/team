@@ -13,7 +13,12 @@ while [ -L "$self" ]; do
     *) self=$(dirname "$self")/$link ;;
   esac
 done
-cli=$(dirname "$self")/../code/cli.ts
+# A checkout runs the TypeScript source, so an edit is what runs. An
+# installed package ships only host/, built from it, since Node will not
+# strip types inside node_modules.
+here=$(dirname "$self")/..
+cli=$here/code/cli.ts
+[ -f "$cli" ] || cli=$here/host/cli.js
 
 case ${1:-} in
   load)

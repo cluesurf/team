@@ -2,8 +2,21 @@
   "name": "@cluesurf/team",
   "version": "0.1.0",
   "description": "Run Claude Code, Antigravity and Codex under many accounts at once, with one shared history",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "antigravity",
+    "agy",
+    "codex",
+    "accounts",
+    "cli"
+  ],
   "type": "module",
   "license": "MIT",
+  "author": "Lance Pollard",
+  "os": [
+    "darwin"
+  ],
   "engines": {
     "node": ">=24.2.0"
   },
@@ -12,10 +25,16 @@
   },
   "files": [
     "call",
-    "code"
+    "host",
+    "readme.md",
+    "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
+    "build": "node --no-warnings task/build.ts",
     "test": "node --no-warnings --test test/*.test.ts",
-    "check": "tsc --noEmit -p ."
+    "prepublishOnly": "node --no-warnings task/build.ts && node --no-warnings --test test/*.test.ts"
   }
 }

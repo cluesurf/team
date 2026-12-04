@@ -26,51 +26,22 @@ running.
 
 ## Install
 
-You need macOS and Node 24.2 or later. team has no dependencies and
-needs no build.
+```
+pnpm add -g @cluesurf/team
+```
 
-1. Get the code:
+Or `npm install -g @cluesurf/team`. It needs macOS and Node 24.2 or
+later, and has no dependencies.
 
-   ```
-   git clone <repository url> ~/code/team
-   ```
+Then:
 
-2. Link the launcher into a folder on your PATH:
-
-   ```
-   ln -s ~/code/team/call/team ~/.local/bin/team
-   ```
-
-   If `~/.local/bin` is not on your PATH, add this line to `~/.zshrc`
-   and open a new terminal:
-
-   ```
-   export PATH="$HOME/.local/bin:$PATH"
-   ```
-
-3. Check it:
-
-   ```
-   team list
-   ```
-
-   The first run brings in the logins you already have (see below) and
-   lists them.
-
-4. Bring each account's old history into the shared one (optional,
-   see [Old history](#old-history)):
-
-   ```
-   team fold            shows what it would do
-   team fold --commit   does it
-   ```
-
-5. Add another account and sign in:
-
-   ```
-   team make agy 2
-   team load agy 2
-   ```
+```
+team list                  brings in the logins you already have, and lists them
+team fold                  shows what old history it would merge (see Old history)
+team fold --commit         merges it
+team make agy 2            adds an account
+team load agy 2            starts it, and agy asks you to sign in
+```
 
 ## Accounts
 
@@ -204,8 +175,15 @@ need two signed-in accounts and the providers' servers:
 
 ## Development
 
+A checkout runs the TypeScript in `code/` directly, so an edit is what
+runs:
+
 ```
+call/team list
 node --no-warnings --test test/*.test.ts
 ```
 
-No dependencies. Node 24.2 or later runs the TypeScript directly.
+The published package ships JavaScript in `host/` instead, because
+Node will not strip types from files inside `node_modules`. `npm run
+build` writes it with Node's own type stripper, and `npm publish` runs
+the build and the tests first.
