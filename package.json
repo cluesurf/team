@@ -1,0 +1,21 @@
+{
+  "name": "@cluesurf/team",
+  "version": "0.1.0",
+  "description": "Run Claude Code, Antigravity and Codex under many accounts at once, with one shared history",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "bin": {
+    "team": "./call/team"
+  },
+  "files": [
+    "call",
+    "code"
+  ],
+  "scripts": {
+    "test": "node --no-warnings --test test/*.test.ts",
+    "check": "tsc --noEmit -p ."
+  }
+}

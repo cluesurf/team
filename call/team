@@ -1,0 +1,30 @@
+#!/bin/sh
+# team: run coding agents under many accounts at once.
+#
+# A launch asks code/cli.ts for shell lines (environment, then exec) and
+# evaluates them, so the agent replaces this shell process: nothing stays
+# alive per session, and `team status` sees the agent itself.
+
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+cli=$(dirname "$self")/../code/cli.ts
+
+case ${1:-} in
+  claude | agy | codex)
+    plan=$(node --no-warnings "$cli" plan "$@") || exit $?
+    # Only a real launch plan runs: anything else is printed, never run.
+    case $plan in
+      "# team plan"*) eval "$plan" ;;
+      *) if [ -n "$plan" ]; then printf '%s\n' "$plan" >&2; fi ;;
+    esac
+    ;;
+  *)
+    exec node --no-warnings "$cli" "$@"
+    ;;
+esac
